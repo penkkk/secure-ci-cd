@@ -2,6 +2,7 @@ stages:
   - lint
   - test
   - build
+  - security
   - deploy
 
 variables:
@@ -69,6 +70,34 @@ build-job:
 #     - docker
 ### DIND ###
 
+scan-image:
+  stage: security
+  image:
+    name: ghcr.io/aquasecurity/trivy:0.77.0
+    entrypoint: [""]
+  script:
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | trivy registry login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+    - >-
+      trivy image --image-src remote --scanners vuln --list-all-pkgs
+      --format json --output trivy-report.json "$DOCKER_IMAGE_PROD"
+    - trivy convert --format cyclonedx --output sbom.json trivy-report.json
+  artifacts:
+    when: always
+    paths:
+      - sbom.json
+      - trivy-report.json
+  tags:
+    - docker
+
+check-container-user:
+  stage: security
+  image:
+    name: openpolicyagent/conftest:v0.71.1
+    entrypoint: [""]
+  script:
+    - conftest test --policy policy Dockerfile
+  tags:
+    - docker
 
 deploy-job:
   stage: deploy
