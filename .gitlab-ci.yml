@@ -5,7 +5,7 @@ stages:
   - deploy
 
 variables:
-  DOCKER_IMAGE_TEST: ${CI_REGISTRY_IMAGE}:test
+  DOCKER_IMAGE_TEST: python:3.11-slim-bookworm
   DOCKER_IMAGE_PROD: ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}
 
 .before-script: &before-script
@@ -72,6 +72,7 @@ build-job:
 
 deploy-job:
   stage: deploy
+  when: manual
   image: python:3.11-slim-bookworm
   variables:
     DEPLOY_HOST: $SSH_USER@$SSH_HOST
