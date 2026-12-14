@@ -11,7 +11,7 @@ variables:
 
 .before-script: &before-script
   - export PYTHONPATH=$(pwd)
-  - pip install -r requirements.txt
+  - pip install -r requirements-dev.txt
 
 lint-job:
   stage: lint
@@ -21,7 +21,7 @@ lint-job:
   script:
     - pylint src tests
   tags:
-    - docker
+    - ledokol-local
 
 test-job:
   stage: test
@@ -31,7 +31,7 @@ test-job:
   script:
     - pytest --cov=src tests
   tags:
-    - docker
+    - ledokol-local
 
 build-job:
   stage: build
@@ -45,30 +45,7 @@ build-job:
       --dockerfile "${CI_PROJECT_DIR}/Dockerfile"
       --destination "${DOCKER_IMAGE_PROD}"
   tags:
-    - docker
-
-
-#### DIND ####
-# build-job:
-#   stage: build
-#   image: docker:24.0
-#   services:
-#     - name: docker:24.0-dind
-#       alias: docker
-#       command: ["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"]
-#   variables:
-#     DOCKER_DRIVER: overlay2
-#     DOCKER_HOST: "tcp://docker:2375"
-#   before_script:
-#     - sleep 10
-#     - docker version
-#     - docker login -u gitlab-ci-token -p "$CI_JOB_TOKEN" "$CI_REGISTRY"
-#   script:
-#     - docker build -t "$DOCKER_IMAGE_PROD" .
-#     - docker push "$DOCKER_IMAGE_PROD"
-#   tags:
-#     - docker
-### DIND ###
+    - ledokol-local
 
 scan-image:
   stage: security
@@ -81,13 +58,17 @@ scan-image:
       trivy image --image-src remote --scanners vuln --list-all-pkgs
       --format json --output trivy-report.json "$DOCKER_IMAGE_PROD"
     - trivy convert --format cyclonedx --output sbom.json trivy-report.json
+    - >-
+      trivy image --image-src remote --scanners vuln --ignore-unfixed
+      --severity CRITICAL --exit-code 1 "$DOCKER_IMAGE_PROD"
   artifacts:
     when: always
+    expire_in: 30 days
     paths:
       - sbom.json
       - trivy-report.json
   tags:
-    - docker
+    - ledokol-local
 
 check-container-user:
   stage: security
@@ -95,9 +76,14 @@ check-container-user:
     name: openpolicyagent/conftest:v0.71.1
     entrypoint: [""]
   script:
-    - conftest test --policy policy Dockerfile
+    - conftest test --output json --policy policy Dockerfile > policy-report.json
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - policy-report.json
   tags:
-    - docker
+    - ledokol-local
 
 deploy-job:
   stage: deploy
@@ -109,22 +95,24 @@ deploy-job:
     - apt-get update
     - apt-get install -y --no-install-recommends openssh-client
     - mkdir -p ~/.ssh
-    - echo "$SSH_PRIVATE_KEY" > ~/.ssh/key
+    - printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/key
+    - printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
     - chmod 600 ~/.ssh/key
-    - echo -e "Host *\n\tStrictHostKeyChecking no\n" > ~/.ssh/config
+    - chmod 600 ~/.ssh/known_hosts
   script:
     - echo "Deploying to $DEPLOY_HOST"
     - echo "Deploying image $DOCKER_IMAGE_PROD"
     - |
-      ssh -i ~/.ssh/key $DEPLOY_HOST "
-        sudo apt update
-        sudo apt install docker.io -y
-        sudo docker login -u $CI_REGISTRY_USER -p $CI_REGISTRY_PASSWORD $CI_REGISTRY
-        sudo docker stop ci-practice || true
-        sudo docker rm ci-practice || true
-        sudo docker pull $DOCKER_IMAGE_PROD
-        sudo docker run -itd -p 8000:8000 --name ci-practice $DOCKER_IMAGE_PROD
+      printf '%s' "$CI_REGISTRY_PASSWORD" | ssh -o BatchMode=yes -i ~/.ssh/key "$DEPLOY_HOST" \
+        "sudo docker login -u '$CI_REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
+      ssh -o BatchMode=yes -i ~/.ssh/key "$DEPLOY_HOST" "
+        sudo docker pull '$DOCKER_IMAGE_PROD' &&
+        (sudo docker stop ci-practice || true) &&
+        (sudo docker rm ci-practice || true) &&
+        sudo docker run -d --restart unless-stopped -p 8000:8000 \
+          --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges \
+          --name ci-practice '$DOCKER_IMAGE_PROD'
       "
     - echo "Deployment complete"
   tags:
-    - docker
+    - ledokol-local

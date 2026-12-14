@@ -12,7 +12,8 @@ runtime_user := input[last_user].Value[0] if {
 	last_user := max(users)
 }
 
-# An explicit nonzero UID rules out root and prevents relying on the base image's default.
+# Block root in the released image, limiting access to container resources after compromise.
+# A numeric UID also avoids relying on the base image's default user.
 deny contains "The final Dockerfile stage must declare USER with a nonzero numeric UID (e.g. USER 10001:10001)." if {
 	uid := split(runtime_user, ":")[0]
 	not regex.match("^[1-9][0-9]*$", uid)
