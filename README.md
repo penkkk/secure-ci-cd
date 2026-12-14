@@ -42,7 +42,7 @@ docker exec -it ledokol-runner gitlab-runner register \
 | --- | --- |
 | `lint`, `test` | `pylint` и `pytest` проверяют код. |
 | `build` | Kaniko собирает образ только с runtime-зависимостями и отправляет его в GitLab Container Registry с тегом SHA коммита. |
-| `scan-image` | Trivy сохраняет полный `trivy-report.json` и `sbom.json` (CycloneDX); исправимая уязвимость уровня `CRITICAL` останавливает пайплайн. |
+| `scan-image` | Trivy один раз анализирует образ, сохраняет полный `trivy-report.json` и `sbom.json` (CycloneDX); проверка готового SBOM останавливает пайплайн при исправимой уязвимости уровня `CRITICAL`. Для анализа образа установлен таймаут 15 минут. |
 | `check-container-user` | Conftest/OPA проверяет, что финальный этап Dockerfile задаёт ненулевой числовой UID; результат сохраняется в `policy-report.json`. |
 | `deploy` | Ручное задание доступно только после успешных проверок. Нужны CI-переменные `SSH_USER`, `SSH_HOST`, `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` и настроенный удалённый Docker host. |
 

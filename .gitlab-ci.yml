@@ -55,12 +55,12 @@ scan-image:
   script:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | trivy registry login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - >-
-      trivy image --image-src remote --scanners vuln --list-all-pkgs
+      trivy image --image-src remote --scanners vuln --list-all-pkgs --timeout 15m
       --format json --output trivy-report.json "$DOCKER_IMAGE_PROD"
     - trivy convert --format cyclonedx --output sbom.json trivy-report.json
     - >-
-      trivy image --image-src remote --scanners vuln --ignore-unfixed
-      --severity CRITICAL --exit-code 1 "$DOCKER_IMAGE_PROD"
+      trivy sbom --scanners vuln --ignore-unfixed --severity CRITICAL
+      --exit-code 1 sbom.json
   artifacts:
     when: always
     expire_in: 30 days
