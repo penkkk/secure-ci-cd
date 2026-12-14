@@ -11,7 +11,7 @@ variables:
 
 .before-script: &before-script
   - export PYTHONPATH=$(pwd)
-  - pip install -r requirements-dev.txt
+  - pip install --timeout 60 --retries 8 -r requirements-dev.txt
 
 lint-job:
   stage: lint
