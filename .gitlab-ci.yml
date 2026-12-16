@@ -10,7 +10,7 @@ default:
     - docker
 
 variables:
-  DOCKER_IMAGE_TEST: python:3.11-slim-bookworm
+  DOCKER_IMAGE_TEST: python:3.13-slim-trixie
   DOCKER_IMAGE_PROD: ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}
 
 .before-script: &before-script
@@ -65,6 +65,13 @@ scan-image:
     paths:
       - sbom.json
       - trivy-report.json
+  variables:
+    TRIVY_CACHE_DIR: ".trivycache/"
+  cache:
+    key: "trivy-0.77.0"
+    paths:
+      - .trivycache/
+    when: always
 
 check-container-user:
   stage: security
