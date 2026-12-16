@@ -34,7 +34,7 @@ COPY --from=build /opt/python /opt/python
 COPY src/ ./src/
 
 EXPOSE 8000
-USER 10001:10001
+USER 0:0
 
 ENTRYPOINT ["/usr/bin/python", "-m", "uvicorn"]
 CMD ["src.app:app", "--host", "0.0.0.0", "--port", "8000"]
