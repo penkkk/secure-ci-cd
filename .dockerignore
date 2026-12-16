@@ -1,0 +1,8 @@
+evidence/
+runner-config/
+.git/
+.pytest_cache/
+**/__pycache__/
+.coverage
+*.zip
+runner-token.txt

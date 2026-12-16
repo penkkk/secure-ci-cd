@@ -1,93 +1,59 @@
-# Arais Test
+# Secure CI/CD для FastAPI
 
+Прототип кейса № 3: GitLab CI проверяет приложение, собирает образ, сохраняет CycloneDX SBOM и отчёт Trivy, применяет OPA-политику и только затем разрешает ручной деплой.
 
+## Локальный запуск приложения
 
-## Getting started
+Нужен Docker. Из корня репозитория:
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-- [ ] [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-- [ ] [Add files using the command line](https://docs.gitlab.com/ee/gitlab-basics/add-file.html#add-a-file-using-the-command-line) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://otusteam.gitlab.yandexcloud.net/devops/devops-2024-03/arais_test.git
-git branch -M main
-git push -uf origin main
+```sh
+docker build -t ledokol-api .
+docker run --rm -p 8000:8000 --name ledokol-api ledokol-api
+curl http://localhost:8000/
 ```
 
-## Integrate with your tools
+Ожидаемый ответ: `{"status":"ok"}`. Образ запускает приложение от UID/GID `10001:10001`.
 
-- [ ] [Set up project integrations](https://otusteam.gitlab.yandexcloud.net/devops/devops-2024-03/arais_test/-/settings/integrations)
+## Локальный GitLab Runner
 
-## Collaborate with your team
+Пайплайн по-прежнему управляется GitLab; задания выполняются в контейнерах на компьютере с Docker. Для проекта нужен runner с тегом `docker`. Токен runner нельзя добавлять в репозиторий или пересылать в чат.
 
-- [ ] [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-- [ ] [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-- [ ] [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-- [ ] [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-- [ ] [Set auto-merge](https://docs.gitlab.com/ee/user/project/merge_requests/merge_when_pipeline_succeeds.html)
+1. В GitLab откройте **Settings → CI/CD → Runners → Create project runner**, задайте тег `docker` и отключите запуск заданий без тега. Скопируйте одноразово показанный authentication token (`glrt-…`).
+2. На компьютере с Docker выполните команды ниже. Вместо `TOKEN` вставьте токен только в локальный терминал. Каталог `runner-config` хранит регистрацию и должен оставаться вне Git.
 
-## Test and Deploy
+```sh
+mkdir -p runner-config
+docker run -d --name ledokol-runner --restart unless-stopped \
+  -v "$PWD/runner-config:/etc/gitlab-runner" \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  gitlab/gitlab-runner:alpine
+docker exec -it ledokol-runner gitlab-runner register \
+  --non-interactive --url https://gitlab.com --token 'TOKEN' \
+  --executor docker --docker-image python:3.11-slim-bookworm
+```
 
-Use the built-in continuous integration in GitLab.
+3. Проверьте, что runner в GitLab имеет статус **online**. После этого в настройках **только этого проекта** выключите instance runners и запустите пайплайн. Все задания имеют тег `docker`, поэтому они должны попасть на локальный runner.
 
-- [ ] [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/index.html)
-- [ ] [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-- [ ] [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-- [ ] [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-- [ ] [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+Если Docker Hub отвечает нестабильно, в `runner-config/config.toml` в секции `[runners.docker]` задайте `pull_policy = ["always", "if-not-present"]`. Runner сначала пытается обновить образ, а при сетевой ошибке использует локальную копию. На этом компьютере образы заданий уже сохранены. Настройка применяется автоматически после изменения файла.
 
-***
+Контейнер runner имеет доступ к Docker socket компьютера и фактически может управлять локальным Docker. Используйте отдельный компьютер или доверенный проект. Для остановки: `docker stop ledokol-runner`; для удаления контейнера: `docker rm ledokol-runner`.
 
-# Editing this README
+## Этапы пайплайна
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
+| Этап | Результат |
+| --- | --- |
+| `lint`, `test` | `pylint` и `pytest` проверяют код. |
+| `build` | Kaniko собирает образ только с runtime-зависимостями и отправляет его в GitLab Container Registry с тегом SHA коммита. |
+| `scan-image` | Trivy один раз анализирует образ, сохраняет полный `trivy-report.json` и `sbom.json` (CycloneDX); проверка готового SBOM останавливает пайплайн при исправимой уязвимости уровня `CRITICAL`. Для анализа образа установлен таймаут 15 минут. |
+| `check-container-user` | Conftest/OPA проверяет, что финальный этап Dockerfile задаёт ненулевой числовой UID; результат сохраняется в `policy-report.json`. |
+| `deploy` | Ручное задание доступно только после успешных проверок. Нужны CI-переменные `SSH_USER`, `SSH_HOST`, `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` и настроенный удалённый Docker host. |
 
-## Suggestions for a good README
+Отчёты двух security-заданий сохраняются как artifacts GitLab на 30 дней, включая неуспешный прогон. Не добавляйте токены и SSH-ключи в artifacts.
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+## Демонстрация для защиты
 
-## Name
-Choose a self-explaining name for your project.
+1. На обычном коммите покажите успешные `scan-image` и `check-container-user`, скачайте `sbom.json` и откройте поля `bomFormat`, `components` и `dependencies`.
+2. В отдельной ветке временно замените `USER 10001:10001` в Dockerfile на `USER 0:0`. Пайплайн должен завершиться ошибкой в `check-container-user`, а `deploy` не должен стать доступным. Сохраните ссылку или скриншот неуспешного задания и его `policy-report.json`.
+3. Верните безопасный `USER` и снова проверьте успешный запуск. Не сливайте демонстрационный плохой коммит в основную ветку.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Краткая связь артефактов с требованиями безопасной разработки описана в [FSTEC-EVIDENCE.md](FSTEC-EVIDENCE.md). Это прототип доказательной базы, а не подтверждение аттестации.
