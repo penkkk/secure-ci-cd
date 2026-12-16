@@ -3,6 +3,7 @@ stages:
   - test
   - build
   - security
+  - sign
   - deploy
 
 default:
@@ -49,6 +50,9 @@ build-job:
   image:
     name: moby/buildkit:v0.35.2-rootless
     entrypoint: [""]
+  artifacts: 
+    paths: [image-ref.txt]
+    expire_in: 30 days
   tags:
     - buildkit
   before_script:
@@ -67,18 +71,22 @@ build-job:
         --local dockerfile="$CI_PROJECT_DIR" \
         --import-cache "type=registry,ref=$cache_image" \
         --export-cache "type=registry,ref=$cache_image,mode=max" \
+        --metadata-file image-metadata.json \
         --output "type=image,name=$DOCKER_IMAGE_PROD,push=true"
-
+        digest=$(sed -nE 's/^[[:space:]]*"containerimage\.digest":[[:space:]]*"(sha256:[0-9a-f]{64})",?[[:space:]]*$/\1/p' image-metadata.json) 
+        test -n "$digest" 
+        printf '%s@%s\n' "$CI_REGISTRY_IMAGE" "$digest" > image-ref.txt
 scan-image:
   stage: security
   image:
     name: ghcr.io/aquasecurity/trivy:0.77.0
     entrypoint: [""]
+  dependencies: [build-job]
   script:
     - printf '%s' "$CI_REGISTRY_PASSWORD" | trivy registry login --username "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
     - >-
       trivy image --image-src remote --scanners vuln --list-all-pkgs --timeout 15m
-      --format json --output trivy-report.json "$DOCKER_IMAGE_PROD"
+      --format json --output trivy-report.json "$(cat image-ref.txt)"
     - trivy convert --format cyclonedx --output sbom.json trivy-report.json
     - >-
       trivy sbom --scanners vuln --ignore-unfixed --severity CRITICAL
@@ -110,15 +118,32 @@ check-container-user:
     paths:
       - policy-report.json
 
+sign-image:
+  stage: sign
+  image: alpine:3.23
+  dependencies: [build-job]
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+  id_tokens:
+    SIGSTORE_ID_TOKEN:
+      aud: sigstore
+  before_script:
+    - apk add --no-cache ca-certificates cosign
+    - printf '%s' "$CI_REGISTRY_PASSWORD" | cosign login "$CI_REGISTRY" --username "$CI_REGISTRY_USER" --password-stdin
+  script:
+    - cosign sign --yes "$(cat image-ref.txt)"
+
 deploy-job:
   stage: deploy
   when: manual
-  image: python:3.11-slim-bookworm
+  image: alpine:3.23
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main" && $CI_COMMIT_REF_PROTECTED == "true"'
+  dependencies: [build-job]
   variables:
     DEPLOY_HOST: $SSH_USER@$SSH_HOST
   before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends openssh-client
+    - apk add --no-cache ca-certificates cosign openssh-client
     - mkdir -p ~/.ssh
     - printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/key
     - printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
@@ -126,16 +151,24 @@ deploy-job:
     - chmod 600 ~/.ssh/known_hosts
   script:
     - echo "Deploying to $DEPLOY_HOST"
-    - echo "Deploying image $DOCKER_IMAGE_PROD"
+    - echo "Deploying image $IMAGE_REF"
+    - |
+      IMAGE_REF=$(cat image-ref.txt)
+      printf '%s' "$CI_REGISTRY_PASSWORD" |
+        cosign login "$CI_REGISTRY" --username "$CI_REGISTRY_USER" --password-stdin
+      cosign verify \
+        --certificate-oidc-issuer 'https://gitlab.com' \
+        --certificate-identity 'https://gitlab.com/penkkk/ledokol-ci-cd//.gitlab-ci.yml@refs/heads/main' \
+        "$IMAGE_REF"
     - |
       printf '%s' "$CI_REGISTRY_PASSWORD" | ssh -o BatchMode=yes -i ~/.ssh/key "$DEPLOY_HOST" \
         "sudo docker login -u '$CI_REGISTRY_USER' --password-stdin '$CI_REGISTRY'"
       ssh -o BatchMode=yes -i ~/.ssh/key "$DEPLOY_HOST" "
-        sudo docker pull '$DOCKER_IMAGE_PROD' &&
+        sudo docker pull '$IMAGE_REF' &&
         (sudo docker stop ci-practice || true) &&
         (sudo docker rm ci-practice || true) &&
         sudo docker run -d --restart unless-stopped -p 8000:8000 \
           --user 10001:10001 --cap-drop=ALL --security-opt=no-new-privileges \
-          --name ci-practice '$DOCKER_IMAGE_PROD'
+          --name ci-practice '$IMAGE_REF'
       "
     - echo "Deployment complete"
