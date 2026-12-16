@@ -5,6 +5,10 @@ stages:
   - security
   - deploy
 
+default:
+  tags:
+    - docker
+
 variables:
   DOCKER_IMAGE_TEST: python:3.11-slim-bookworm
   DOCKER_IMAGE_PROD: ${CI_REGISTRY_IMAGE}:${CI_COMMIT_SHA}
@@ -20,8 +24,6 @@ lint-job:
     - *before-script
   script:
     - pylint src tests
-  tags:
-    - ledokol-local
 
 test-job:
   stage: test
@@ -30,8 +32,6 @@ test-job:
     - *before-script
   script:
     - pytest --cov=src tests
-  tags:
-    - ledokol-local
 
 build-job:
   stage: build
@@ -44,8 +44,6 @@ build-job:
       --context "${CI_PROJECT_DIR}"
       --dockerfile "${CI_PROJECT_DIR}/Dockerfile"
       --destination "${DOCKER_IMAGE_PROD}"
-  tags:
-    - ledokol-local
 
 scan-image:
   stage: security
@@ -67,8 +65,6 @@ scan-image:
     paths:
       - sbom.json
       - trivy-report.json
-  tags:
-    - ledokol-local
 
 check-container-user:
   stage: security
@@ -82,8 +78,6 @@ check-container-user:
     expire_in: 30 days
     paths:
       - policy-report.json
-  tags:
-    - ledokol-local
 
 deploy-job:
   stage: deploy
@@ -114,5 +108,3 @@ deploy-job:
           --name ci-practice '$DOCKER_IMAGE_PROD'
       "
     - echo "Deployment complete"
-  tags:
-    - docker
