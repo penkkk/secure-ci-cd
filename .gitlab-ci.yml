@@ -58,8 +58,10 @@ build-job:
   image:
     name: moby/buildkit:v0.35.2-rootless
     entrypoint: [""]
-  artifacts: 
-    paths: [image-ref.txt]
+  artifacts:
+    paths:
+      - image-ref.txt
+      - evidence/sbom-python.json
     expire_in: 30 days
   tags:
     - buildkit
@@ -81,9 +83,21 @@ build-job:
         --export-cache "type=registry,ref=$cache_image,mode=max" \
         --metadata-file image-metadata.json \
         --output "type=image,name=$DOCKER_IMAGE_PROD,push=true"
-        digest=$(sed -nE 's/^[[:space:]]*"containerimage\.digest":[[:space:]]*"(sha256:[0-9a-f]{64})",?[[:space:]]*$/\1/p' image-metadata.json) 
-        test -n "$digest" 
-        printf '%s@%s\n' "$CI_REGISTRY_IMAGE" "$digest" > image-ref.txt
+      digest=$(sed -nE 's/^[[:space:]]*"containerimage\.digest":[[:space:]]*"(sha256:[0-9a-f]{64})",?[[:space:]]*$/\1/p' image-metadata.json)
+      test -n "$digest"
+      image_ref="$CI_REGISTRY_IMAGE@$digest"
+      printf '%s\n' "$image_ref" > image-ref.txt
+
+      buildctl --addr unix:///run/ledokol-buildkit/buildkitd.sock build \
+        --progress=plain \
+        --frontend=dockerfile.v0 \
+        --local context="$CI_PROJECT_DIR" \
+        --local dockerfile="$CI_PROJECT_DIR" \
+        --opt target=sbom-export \
+        --opt "build-arg:SBOM_SOURCE=$image_ref" \
+        --output "type=local,dest=$CI_PROJECT_DIR/evidence"
+      test -s evidence/sbom-python.json
+
 scan-image:
   stage: security
   image:
