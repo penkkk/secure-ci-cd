@@ -115,4 +115,4 @@ deploy-job:
       "
     - echo "Deployment complete"
   tags:
-    - ledokol-local
+    - docker
